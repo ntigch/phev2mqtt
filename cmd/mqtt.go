@@ -587,8 +587,25 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 	var lastEncodingError time.Time
 
 	updaterTicker := time.NewTicker(m.updateInterval)
+	// A session whose security keys have drifted out of sync keeps the TCP
+	// connection alive (the car answers every ping with BAD ENCODING) but
+	// never sends valid register data again. Reconnect if that happens. A
+	// healthy car answers our periodic update request, so valid data arrives
+	// at least once per update interval.
+	staleAfter := m.updateInterval + time.Minute
+	if staleAfter < 2*time.Minute {
+		staleAfter = 2 * time.Minute
+	}
+	lastData := time.Now()
+	watchdog := time.NewTicker(10 * time.Second)
+	defer watchdog.Stop()
 	for {
 		select {
+		case <-watchdog.C:
+			if time.Since(lastData) > staleAfter {
+				updaterTicker.Stop()
+				return fmt.Errorf("No valid data from the car for %v; reconnecting", staleAfter)
+			}
 		case <-updaterTicker.C:
 			// Run in the background: waiting for the ack here would stall
 			// the Recv loop. Skip the tick if the last update is still going.
@@ -618,6 +635,7 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 				encodingErrorCount += 1
 				lastEncodingError = time.Now()
 			case protocol.CmdInResp:
+				lastData = time.Now()
 				if msg.Ack != protocol.Request {
 					break
 				}
