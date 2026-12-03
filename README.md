@@ -299,6 +299,28 @@ While the car is out of Wifi range you'll see it retrying; that's normal.
 
 Finally, **restart the Pi** (`sudo reboot`) and check that everything comes back by itself.
 
+#### Optional: reboot automatically if the Wifi adapter hangs
+
+Some USB Wifi adapters lock up when the car's Wifi disappears. The kernel log
+(`sudo dmesg | grep rtw88`, or similar for your adapter) shows `usb write fail, status: -71`
+and `failed to power on mac`, `iw dev wlan0 scan` says `Network is down`, and only a power
+cycle brings the adapter back. A better-supported adapter is the real fix, but until then
+`scripts/wifi-recover.sh` can reboot the Pi for you. It does the normal restart (disconnect,
+then reconnect to the car), then checks that `wlan0` can still scan. A car that is merely
+out of range doesn't count. If the adapter can't scan for 5 attempts in a row, it reboots the
+Pi, and never sooner than 15 minutes after boot so it can't reboot-loop.
+
+```bash
+sudo cp scripts/wifi-recover.sh /usr/local/bin/
+sudo chmod +x /usr/local/bin/wifi-recover.sh
+```
+
+Then in the service file replace the `--wifi_restart_command=...` option with
+`--wifi_restart_command="/usr/local/bin/wifi-recover.sh '<car_ssid>' wlan0"`, and run
+`sudo systemctl daemon-reload && sudo systemctl restart phev2mqtt`. The service must run as root
+(the example above does). Set `MAX_FAILURES` and `MIN_UPTIME` in the environment to change the
+limits.
+
 ### Step 8: See the car in Home Assistant
 
 With Home Assistant connected to the same MQTT broker, the car appears automatically once the Pi
@@ -314,6 +336,7 @@ for details.
 | `No suitable device found for this connection (device eth0 not available … mismatching interface name)` | The message names eth0, but the real problem is that wlan0 can't be used. Usually no Wifi country is set: run the step 5 script again with your country code at the end (or `sudo raspi-config nonint do_wifi_country AU`). Also try `sudo rfkill unblock wifi` and `sudo nmcli radio wifi on`, and check `nmcli device` shows `wlan0` as `wifi` and not `unavailable`. If your Wifi interface has another name, pass it as the 4th argument. |
 | `ASSOC-REJECT` in the logs | Run the step 5 script again; it sets the plain WPA2 settings the car needs. |
 | Weak Wifi signal to the car (`ASSOC-REJECT status_code=16`, `ssid-not-found`, or connected but no `192.168.8.47` address and dropped after ~20 s) | Check the signal while connected with `sudo iw dev wlan0 link`; it should be -70 dBm or better (e.g. -60). If moving the Pi closer isn't possible, use a USB Wifi adapter with an external antenna: plug it in, run `nmcli device` and note its name (usually `wlan1`). Run the step 5 script again with that name as the 4th argument, e.g. `sudo scripts/setup-car-wifi-nm.sh '<car_ssid>' '<car_password>' <mac_address> wlan1 <country>`. Then change `wlan0` to the new name everywhere else: in the step 7 service file (`--wifi_restart_command`, then `sudo systemctl daemon-reload && sudo systemctl restart phev2mqtt`) and in the `ip addr show` / `ip link show` checks. To stop using the built-in Wifi, add `dtoverlay=disable-wifi` to `/boot/firmware/config.txt` and reboot. The adapter may then be called `wlan0`, so check `nmcli device` again. |
+| Wifi stops working for good after the car goes away; `iw dev wlan0 scan` says `Network is down` and `dmesg` shows `usb write fail, status: -71` | The USB Wifi adapter has hung. Power-cycle it (shut down, unplug power for 30 seconds, boot). To make the Pi do it by itself, see "reboot automatically if the Wifi adapter hangs" in step 7. If it keeps happening, replace the adapter with one with a well-supported chipset. |
 | `client register` fails | Put the car in registration mode again and run it straight away. Make sure `ip link show wlan0` shows the MAC address from step 4 (after `link/ether`). |
 | `client watch` shows nothing | Disconnect the phone app from the car's Wifi. |
 | The log says it can't reach MQTT | Check the broker address and login in the service file. Test with `ping <broker address>` from the Pi. |

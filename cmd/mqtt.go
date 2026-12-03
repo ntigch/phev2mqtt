@@ -587,7 +587,7 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 	var lastEncodingError time.Time
 
 	updaterTicker := time.NewTicker(m.updateInterval)
-		// A session whose security keys have drifted out of sync keeps the TCP
+	// A session whose security keys have drifted out of sync keeps the TCP
 	// connection alive (the car answers every ping with BAD ENCODING) but
 	// never sends valid register data again. Reconnect if that happens. A
 	// healthy car answers our periodic update request, so valid data arrives
