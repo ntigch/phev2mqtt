@@ -601,7 +601,7 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 	defer watchdog.Stop()
 	for {
 		select {
-		case <-watchdog.C:
+				case <-watchdog.C:
 			if time.Since(lastData) > staleAfter {
 				updaterTicker.Stop()
 				return fmt.Errorf("No valid data from the car for %v; reconnecting", staleAfter)
