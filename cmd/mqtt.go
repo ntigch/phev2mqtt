@@ -601,7 +601,7 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 	defer watchdog.Stop()
 	for {
 		select {
-				case <-watchdog.C:
+		case <-watchdog.C:
 			if time.Since(lastData) > staleAfter {
 				updaterTicker.Stop()
 				return fmt.Errorf("No valid data from the car for %v; reconnecting", staleAfter)
@@ -747,6 +747,23 @@ func (m *mqttClient) publishHomeAssistantDiscovery(vin, topic, name string) {
 		if token := m.client.Publish(topic, 0, true, d); token.Wait() && token.Error() != nil {
 			log.Error(token.Error())
 		}
+	}
+	// Remove entities that are no longer provided, so they disappear from
+	// Home Assistant instead of lingering from an earlier retained config.
+	for _, topic := range obsoleteDiscoveryTopics(m.haDiscoveryPrefix, vin) {
+		if token := m.client.Publish(topic, 0, true, ""); token.Wait() && token.Error() != nil {
+			log.Error(token.Error())
+		}
+	}
+}
+
+// obsoleteDiscoveryTopics lists discovery topics of removed entities. An
+// empty retained payload on them makes Home Assistant delete the entity.
+func obsoleteDiscoveryTopics(discoveryPrefix, vin string) []string {
+	return []string{
+		// "Restart Wifi connection" button: it only dropped the car session,
+		// which reconnects by itself, and never restarted the Wifi.
+		fmt.Sprintf("%s/button/%s_reconnect_wifi/config", discoveryPrefix, vin),
 	}
 }
 
@@ -1083,21 +1100,6 @@ func discoveryConfigs(discoveryPrefix, vin, topic, name string) map[string]strin
 		"payload_on": "on",
 		"avty_t": "~/available",
 		"unique_id": "__VIN___hazardlights",
-		"dev": {
-			"name": "PHEV __VIN__",
-			"identifiers": ["phev-__VIN__"],
-			"manufacturer": "Mitsubishi",
-			"model": "Outlander PHEV"
-		},
-		"~": "__TOPIC__"}`,
-		// General topics.
-		"%s/button/%s_reconnect_wifi/config": `{
-		"name": "__NAME__ Restart Wifi connetion",
-		"icon": "mdi:timer-off",
-		"command_topic": "~/connection",
-		"payload_press": "restart",
-		"avty_t": "~/available",
-		"unique_id": "__VIN___restart_wifi",
 		"dev": {
 			"name": "PHEV __VIN__",
 			"identifiers": ["phev-__VIN__"],

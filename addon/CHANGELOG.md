@@ -1,3 +1,6 @@
+# Version 1.11
+* Removed the "Restart Wifi connetion" button from Home Assistant: it only dropped the car session (which reconnects by itself) and never restarted Wifi. It is removed from Home Assistant automatically on startup.
+
 # Version 1.10
 * Fixed climate state showing *unknown* when climate is off on MY18/MY20 cars (they report off as 1, not 0)
 
