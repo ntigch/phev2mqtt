@@ -22,7 +22,6 @@ package cmd
 
 import (
 	"encoding/hex"
-	"fmt"
 	"net"
 	"strings"
 	"time"
@@ -53,17 +52,21 @@ via Android (https://wladimir-tm4pda.github.io/porting/tcpdump.html)
 		var handle *pcap.Handle
 		var err error
 		if parts := strings.Split(args[0], ":"); len(parts) == 3 && parts[0] == "tcp" {
-			conn, err := net.Dial("tcp", fmt.Sprintf("%s:%s", parts[1], parts[2]))
+			conn, err := net.Dial("tcp", net.JoinHostPort(parts[1], parts[2]))
 			if err != nil {
 				log.Fatal(err)
 			}
-			if tcpconn, ok := conn.(*net.TCPConn); ok {
-				if tc, err := tcpconn.File(); err == nil {
-					handle, err = pcap.OpenOfflineFile(tc)
-					if err != nil {
-						log.Fatal(err)
-					}
-				}
+			tcpconn, ok := conn.(*net.TCPConn)
+			if !ok {
+				log.Fatal("not a TCP connection")
+			}
+			tc, err := tcpconn.File()
+			if err != nil {
+				log.Fatal(err)
+			}
+			handle, err = pcap.OpenOfflineFile(tc)
+			if err != nil {
+				log.Fatal(err)
 			}
 		} else {
 			handle, err = pcap.OpenOffline(args[0])
@@ -130,20 +133,19 @@ func decodePacket(cmd *cobra.Command, packet gopacket.Packet) {
 	}
 
 	if err := packet.ErrorLayer(); err != nil {
-		log.Errorf("error decoding packet:", err)
+		log.Errorf("error decoding packet: %v", err)
 	}
 }
 
 func processPayload(cmd *cobra.Command, data []byte, dir string) {
-	log.Tracef("%%PHEV_PCAP_RAW_%s%%: %s\n", strings.ToUpper(dir), hex.EncodeToString(data))
 	msgs := protocol.NewFromBytes(data, securityKey)
 	for _, msg := range msgs {
 		if r, _ := cmd.Flags().GetBool("registers"); r {
 			handleRegisters(msg)
-			return
+			continue
 		}
 		if !pings && (msg.Type == protocol.CmdOutPingReq || msg.Type == protocol.CmdInPingResp) {
-			return
+			continue
 		}
 		log.Infof("%s [%02x] %s", dir, msg.Xor, msg.ShortForm())
 	}
@@ -156,6 +158,9 @@ var pings bool
 func handleRegisters(m *protocol.PhevMessage) {
 	if m.Type == protocol.CmdInResp {
 		data := hex.EncodeToString(m.Data)
+		if m.Sensitive() {
+			return
+		}
 		if d := regs[m.Register]; d != data {
 			if m.Reg != nil {
 				log.Infof("UPDATEREG 0x%02x: %s -> %s (%s)\n", m.Register, d, data, m.Reg.String())

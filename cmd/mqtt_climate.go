@@ -20,7 +20,7 @@ func parseClimate(topicMode, payload string, onDuration byte) (mode, duration by
 	}
 	if mode == 0x4 { // set/climate/mode -> "heat"
 		mode, ok = climateModes[payload]
-		if !ok {
+		if !ok || mode == 0x4 {
 			return 0, 0, fmt.Errorf("Unknown climate mode: %s", payload)
 		}
 		payload = "on"

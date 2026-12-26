@@ -85,6 +85,7 @@ func runSet(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer cl.Close()
+	go ackRegisters(cl, nil)
 	log.Infof("Waiting %s", waitTime.String())
 
 	time.Sleep(waitTime)

@@ -19,6 +19,7 @@ package cmd
 
 import (
 	"github.com/ntigch/phev2mqtt/client"
+	"github.com/ntigch/phev2mqtt/protocol"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -45,10 +46,28 @@ func init() {
 	viper.BindPFlag("address", clientCmd.PersistentFlags().Lookup("address"))
 }
 
+// ackRegisters reads from the car until the connection closes, acknowledging
+// each register notification and passing it to handle. Recv must always be
+// read: the client stops reading from the car otherwise.
+func ackRegisters(cl *client.Client, handle func(*protocol.PhevMessage)) {
+	for m := range cl.Recv {
+		if m.Type != protocol.CmdInResp || m.Ack != protocol.Request {
+			continue
+		}
+		if handle != nil {
+			handle(m)
+		}
+		if err := cl.Ack(m); err != nil {
+			return
+		}
+	}
+}
+
 // connectClient connects to the car at the --address flag and waits for it
 // to start the session.
 func connectClient(cmd *cobra.Command) (*client.Client, error) {
-	address, _ := cmd.Flags().GetString("address")
+	// Flag, environment or config file, in that order.
+	address := viper.GetString("address")
 	cl, err := client.New(client.AddressOption(address))
 	if err != nil {
 		return nil, err

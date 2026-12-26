@@ -3,7 +3,6 @@
 package client
 
 import (
-	"encoding/hex"
 	"fmt"
 	log "github.com/sirupsen/logrus"
 	"net"
@@ -14,6 +13,12 @@ import (
 )
 
 const DefaultAddress = "192.168.8.46:8080"
+
+const (
+	dialTimeout = 10 * time.Second
+	// Messages buffered per listener before new ones are dropped.
+	listenerBuffer = 64
+)
 
 // A Listener is for communicating messages from the vehicle to
 // interested clients.
@@ -30,7 +35,7 @@ func (l *Listener) Start() {
 	defer l.mu.Unlock()
 	l.stop = false
 	l.closed = false
-	l.C = make(chan *protocol.PhevMessage, 5)
+	l.C = make(chan *protocol.PhevMessage, listenerBuffer)
 }
 
 func (l *Listener) Stop() {
@@ -218,15 +223,17 @@ func (c *Client) SendMessage(m *protocol.PhevMessage) error {
 
 // Connect connects to the Phev.
 func (c *Client) Connect() error {
-	conn, err := net.Dial("tcp", c.address)
+	conn, err := net.DialTimeout("tcp", c.address, dialTimeout)
 	if err != nil {
 		return err
 	}
 	log.Info("%PHEV_TCP_CONNECTED%")
 	c.conn = conn
+	// Listen before reading, so the car's start request can't be missed.
+	ml := c.AddListener()
 	go c.reader()
 	go c.writer()
-	go c.manage()
+	go c.manage(ml)
 	go c.pinger()
 
 	return nil
@@ -254,45 +261,69 @@ func (c *Client) Start() error {
 	}
 }
 
-// SetRegister sets a register on the car.
+const (
+	// MaxRegisterData is the largest value that fits in one message.
+	MaxRegisterData = 250
+)
+
+var setRegisterTimeout = 10 * time.Second
+
+// SetRegister sets a register on the car and waits for its acknowledgement.
 func (c *Client) SetRegister(register byte, value []byte) error {
-	setRegister := func(xor byte) error {
-		return c.SendMessage(&protocol.PhevMessage{
+	if len(value) == 0 || len(value) > MaxRegisterData {
+		return fmt.Errorf("register value must be 1 to %d bytes", MaxRegisterData)
+	}
+	timer := time.NewTimer(setRegisterTimeout)
+	defer timer.Stop()
+	timedOut := fmt.Errorf("timed out attempting to set register %02x", register)
+	l := c.AddListener()
+	defer c.RemoveListener(l)
+	for {
+		if c.isClosed() {
+			return fmt.Errorf("client closed")
+		}
+		select {
+		case c.Send <- &protocol.PhevMessage{
 			Type:     protocol.CmdOutSend,
 			Ack:      protocol.Request,
 			Register: register,
 			Data:     value,
-			Xor:      xor,
-		})
-	}
-	xor := byte(0)
-	timer := time.After(10 * time.Second)
-	l := c.AddListener()
-	defer c.RemoveListener(l)
-SETREG:
-	if err := setRegister(xor); err != nil {
-		return err
-	}
-	for {
-		select {
+		}:
 		case <-c.done:
 			return fmt.Errorf("client closed")
-		case <-timer:
-			return fmt.Errorf("timed out attempting to set register %02x", register)
-		case msg, ok := <-l.C:
-			if !ok {
-				return fmt.Errorf("listener channel closed")
+		case <-timer.C:
+			return timedOut
+		}
+	wait:
+		for {
+			select {
+			case <-c.done:
+				return fmt.Errorf("client closed")
+			case <-timer.C:
+				return timedOut
+			case msg, ok := <-l.C:
+				if !ok {
+					return fmt.Errorf("listener channel closed")
+				}
+				if msg.Type == protocol.CmdInBadEncoding {
+					break wait // Send again, with the next key.
+				}
+				if msg.Type == protocol.CmdInResp && msg.Ack == protocol.Ack && msg.Register == register {
+					return nil
+				}
 			}
-			if msg.Type == protocol.CmdInBadEncoding {
-				xor = msg.Data[0]
-				goto SETREG
-			}
-			if msg.Type == protocol.CmdInResp && msg.Ack == protocol.Ack && msg.Register == register {
-				return nil
-			}
-
 		}
 	}
+}
+
+// Ack acknowledges a register notification from the car.
+func (c *Client) Ack(m *protocol.PhevMessage) error {
+	return c.SendMessage(&protocol.PhevMessage{
+		Type:     protocol.CmdOutSend,
+		Register: m.Register,
+		Ack:      protocol.Ack,
+		Data:     []byte{0x0},
+	})
 }
 
 func (c *Client) nextRecvMsg(deadline time.Time) (*protocol.PhevMessage, error) {
@@ -332,11 +363,19 @@ func (c *Client) pinger() {
 	}
 }
 
+// signalStarted tells Start the car has asked to begin. It never blocks: the
+// car repeats the request and only the first is waited for.
+func (c *Client) signalStarted() {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+}
+
 // manages the connection, handling control messages.
-func (c *Client) manage() {
+func (c *Client) manage(ml *Listener) {
 	defer close(c.started)
 	defer log.Debug("%PHEV_MANAGER_END%%")
-	ml := c.AddListener()
 	defer ml.Stop()
 	for m := range ml.C {
 		switch m.Type {
@@ -360,7 +399,7 @@ func (c *Client) manage() {
 				return
 			}
 			log.Debug("%%PHEV_START24_RECV%%")
-			c.started <- struct{}{}
+			c.signalStarted()
 		case protocol.CmdInMy18StartReq:
 			c.setModelYear(ModelYear18)
 			if err := c.SendMessage(&protocol.PhevMessage{
@@ -373,7 +412,7 @@ func (c *Client) manage() {
 				return
 			}
 			log.Debug("%%PHEV_START18_RECV%%")
-			c.started <- struct{}{}
+			c.signalStarted()
 		case protocol.CmdInMy14StartReq:
 			c.setModelYear(ModelYear14)
 			if err := c.SendMessage(&protocol.PhevMessage{
@@ -386,7 +425,7 @@ func (c *Client) manage() {
 				return
 			}
 			log.Debug("%%PHEV_START14_RECV%%")
-			c.started <- struct{}{}
+			c.signalStarted()
 		}
 	}
 }
@@ -402,9 +441,10 @@ func (c *Client) reader() {
 		}
 		c.lMu.Unlock()
 	}()
+	decoder := &protocol.Decoder{}
+	data := make([]byte, 4096)
 	for {
 		c.conn.(*net.TCPConn).SetReadDeadline(time.Now().Add(30 * time.Second))
-		data := make([]byte, 4096)
 		n, err := c.conn.Read(data)
 		if err != nil {
 			if !c.isClosed() {
@@ -414,8 +454,7 @@ func (c *Client) reader() {
 			return
 		}
 		c.setLastRx(time.Now())
-		log.Tracef("%%PHEV_TCP_RECV_DATA%%: %s", hex.EncodeToString(data[:n]))
-		messages := protocol.NewFromBytes(data[:n], c.key)
+		messages := decoder.Decode(data[:n], c.key)
 		for _, m := range messages {
 			log.Debugf("%%PHEV_TCP_RECV_MSG%%: [%02x] %s", m.Xor, m.ShortForm())
 			c.lMu.Lock()
@@ -447,7 +486,6 @@ func (c *Client) writer() {
 			msg.Xor = 0
 			data := msg.EncodeToBytes(c.key)
 			log.Debugf("%%PHEV_TCP_SEND_MSG%%: [%02x] %s", msg.Xor, msg.ShortForm())
-			log.Tracef("%%PHEV_TCP_SEND_DATA%%: %s", hex.EncodeToString(data))
 			c.conn.(*net.TCPConn).SetWriteDeadline(time.Now().Add(15 * time.Second))
 			if _, err := c.conn.Write(data); err != nil {
 				if !c.isClosed() {

@@ -40,7 +40,9 @@ should be in hex format, e;g 'dc2b2f762f7f'.`,
 				continue
 			}
 			for _, msg := range protocol.NewFromBytes(data, securityKey) {
-				log.Debug(hex.EncodeToString(msg.Original))
+				if !msg.Sensitive() {
+					log.Debug(hex.EncodeToString(msg.Original))
+				}
 				log.Infof("%s", msg.ShortForm())
 			}
 		}

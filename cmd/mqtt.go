@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,6 +168,12 @@ type mqttClient struct {
 	// (set/climate/duration). Guarded by stateMu.
 	climateDuration byte
 
+	// Accept set/register/<reg>, which can write any register of the car.
+	rawRegisterSet bool
+	// The car has its steering wheel on the left: swaps the positional
+	// front_left and front_right door topics.
+	leftHandDrive bool
+
 	// Car commands from MQTT, run in order by runCommands so that slow
 	// register writes don't block the MQTT client's message handling.
 	commands chan carCommand
@@ -175,6 +182,9 @@ type mqttClient struct {
 // A carCommand is a queued action to run against the car connection.
 type carCommand struct {
 	name string
+	// The connection the command was received on. A command is never carried
+	// over to a later one.
+	phev *client.Client
 	run  func(phev *client.Client) error
 }
 
@@ -271,6 +281,8 @@ func (m *mqttClient) Run(cmd *cobra.Command, args []string) error {
 	m.updateInterval = viper.GetDuration("update_interval")
 	wifiRestartTime := viper.GetDuration("wifi_restart_time")
 	restartCommand := viper.GetString("wifi_restart_command")
+	m.rawRegisterSet = viper.GetBool("mqtt_enable_raw_register_set")
+	m.leftHandDrive = viper.GetBool("left_hand_drive")
 
 	if restartCommand == "" {
 		log.Infof("WiFi restart disabled")
@@ -278,6 +290,8 @@ func (m *mqttClient) Run(cmd *cobra.Command, args []string) error {
 
 	m.resetDiscovery()
 	m.lastError = nil
+	// Count "no connection for this long" from startup.
+	m.lastConnect = time.Now()
 
 	if mqttDisableSet {
 		log.Info("Setting vechicle registers via MQTT is disabled")
@@ -309,6 +323,11 @@ func (m *mqttClient) Run(cmd *cobra.Command, args []string) error {
 		}
 		mqtt_client.Publish(m.topic("/available"), 0, true, availability)
 		mqtt_client.Publish(m.topic("/climate/duration"), 0, true, climateDurationMinutes(m.getClimateDuration()))
+		// Earlier versions retained the VIN and Wifi name registers on the
+		// broker; remove them.
+		for _, r := range []byte{protocol.VINRegister, protocol.WIFISSIDRegister} {
+			mqtt_client.Publish(m.topic(fmt.Sprintf("/register/%02x", r)), 0, true, "")
+		}
 		m.resetDiscovery()
 		m.republishDiscovery()
 	}
@@ -404,7 +423,7 @@ func (m *mqttClient) publish(topic, payload string) {
 // full the command is dropped.
 func (m *mqttClient) enqueue(name string, run func(phev *client.Client) error) {
 	select {
-	case m.commands <- carCommand{name: name, run: run}:
+	case m.commands <- carCommand{name: name, phev: m.getPhev(), run: run}:
 	default:
 		log.Warnf("Car command queue full, dropping %s", name)
 	}
@@ -413,12 +432,11 @@ func (m *mqttClient) enqueue(name string, run func(phev *client.Client) error) {
 // Run queued car commands one at a time, on the current car connection.
 func (m *mqttClient) runCommands() {
 	for c := range m.commands {
-		phev := m.getPhev()
-		if phev == nil {
+		if c.phev == nil || c.phev != m.getPhev() {
 			log.Warnf("Not connected to the car, dropping %s", c.name)
 			continue
 		}
-		if err := c.run(phev); err != nil {
+		if err := c.run(c.phev); err != nil {
 			log.Warnf("Error running %s: %v", c.name, err)
 		}
 	}
@@ -437,9 +455,14 @@ func setRegisters(regs ...regValue) func(*client.Client) error {
 }
 
 func (m *mqttClient) handleIncomingMqtt(mqtt_client mqtt.Client, msg mqtt.Message) {
-	log.Infof("Topic: [%s] Payload: [%s]", msg.Topic(), msg.Payload())
+	log.Debugf("Topic: [%s] Payload: [%s]", msg.Topic(), msg.Payload())
 
-	topicParts := strings.Split(msg.Topic(), "/")
+	// A retained command would run again on every reconnect to the broker.
+	// Only the climate duration is a setting that is meant to be retained.
+	if msg.Retained() && strings.HasPrefix(msg.Topic(), m.topic("/set/")) && msg.Topic() != m.topic("/set/climate/duration") {
+		log.Warnf("Ignoring retained command on [%s]", msg.Topic())
+		return
+	}
 	if msg.Topic() == m.topic("/set/climate/duration") {
 		// Handled without the car: it only changes a setting, and the
 		// retained value arrives at startup before the car is connected.
@@ -453,7 +476,8 @@ func (m *mqttClient) handleIncomingMqtt(mqtt_client mqtt.Client, msg mqtt.Messag
 		return
 	}
 	phev := m.getPhev()
-	if phev == nil && msg.Topic() != m.haDiscoveryPrefix+"/status" {
+	needsCar := msg.Topic() != m.haDiscoveryPrefix+"/status" && msg.Topic() != m.topic("/connection")
+	if phev == nil && needsCar {
 		log.Warnf("Not yet connected to the car, ignoring message on [%s]", msg.Topic())
 		return
 	}
@@ -468,34 +492,35 @@ func (m *mqttClient) handleIncomingMqtt(mqtt_client mqtt.Client, msg mqtt.Messag
 			}
 		}
 	} else if strings.HasPrefix(msg.Topic(), m.topic("/set/register/")) {
-		if len(topicParts) != 4 {
-			log.Infof("Bad topic format [%s]", msg.Topic())
+		if !m.rawRegisterSet {
+			log.Warnf("Ignoring [%s]: raw register writes are off (--mqtt_enable_raw_register_set)", msg.Topic())
 			return
 		}
-		register, err := hex.DecodeString(topicParts[3])
+		reg, err := parseRegisterSet(strings.TrimPrefix(msg.Topic(), m.topic("/set/register/")), string(msg.Payload()))
 		if err != nil {
-			log.Infof("Bad register in topic [%s]: %v", msg.Topic(), err)
+			log.Warnf("Bad register command on [%s]: %v", msg.Topic(), err)
 			return
 		}
-		data, err := hex.DecodeString(string(msg.Payload()))
-		if err != nil {
-			log.Infof("Bad payload [%s]: %v", msg.Payload(), err)
-			return
-		}
-		m.enqueue(msg.Topic(), setRegisters(regValue{register[0], data}))
+		m.enqueue(msg.Topic(), setRegisters(reg))
 	} else if msg.Topic() == m.topic("/connection") {
 		payload := strings.ToLower(string(msg.Payload()))
+		closeCar := func() {
+			if phev := m.getPhev(); phev != nil {
+				phev.Close()
+			}
+		}
 		switch payload {
 		case "off":
+			// Disable first: handlePhev checks this after publishing its client.
 			m.setEnabled(false)
-			phev.Close()
+			closeCar()
 			m.client.Publish(m.topic("/available"), 0, true, "offline")
 		case "on":
 			m.setEnabled(true)
 		case "restart":
 			m.setEnabled(true)
 			m.client.Publish(m.topic("/available"), 0, true, "offline")
-			phev.Close()
+			closeCar()
 		}
 	} else if msg.Topic() == m.topic("/set/parkinglights") {
 		values := map[string]byte{"on": 0x1, "off": 0x2}
@@ -555,14 +580,26 @@ func (m *mqttClient) handleIncomingMqtt(mqtt_client mqtt.Client, msg mqtt.Messag
 	}
 }
 
+// parseRegisterSet parses the register from the topic and the value from the
+// payload of a set/register command, both in hex.
+func parseRegisterSet(register, value string) (regValue, error) {
+	reg, err := hex.DecodeString(register)
+	if err != nil || len(reg) != 1 {
+		return regValue{}, fmt.Errorf("register must be one hex byte")
+	}
+	data, err := hex.DecodeString(value)
+	if err != nil || len(data) == 0 || len(data) > client.MaxRegisterData {
+		return regValue{}, fmt.Errorf("value must be 1 to %d hex bytes", client.MaxRegisterData)
+	}
+	return regValue{reg[0], data}, nil
+}
+
 func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 	address := viper.GetString("address")
 	phev, err := client.New(client.AddressOption(address))
 	if err != nil {
 		return err
 	}
-	m.setPhev(phev)
-
 	if err := phev.Connect(); err != nil {
 		return err
 	}
@@ -572,6 +609,12 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 
 	if err := phev.Start(); err != nil {
 		return err
+	}
+	// Commands are accepted only while this session runs.
+	m.setPhev(phev)
+	defer m.setPhev(nil)
+	if !m.isEnabled() {
+		return nil // Switched off while connecting.
 	}
 	m.setCarConnected(true)
 	m.client.Publish(m.topic("/available"), 0, true, "online")
@@ -640,13 +683,7 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 					break
 				}
 				m.publishRegister(msg)
-				if err := phev.SendMessage(&protocol.PhevMessage{
-					Type:     protocol.CmdOutSend,
-					Register: msg.Register,
-					Ack:      protocol.Ack,
-					Xor:      msg.Xor,
-					Data:     []byte{0x0},
-				}); err != nil {
+				if err := phev.Ack(msg); err != nil {
 					updaterTicker.Stop()
 					return err
 				}
@@ -654,6 +691,9 @@ func (m *mqttClient) handlePhev(cmd *cobra.Command) error {
 		}
 	}
 }
+
+// Only letters and digits; RegisterVIN yields up to 17 of them.
+var validVIN = regexp.MustCompile(`^[A-Za-z0-9]{1,17}$`)
 
 var boolOnOff = map[bool]string{
 	false: "off",
@@ -665,10 +705,17 @@ var boolOpen = map[bool]string{
 }
 
 func (m *mqttClient) publishRegister(msg *protocol.PhevMessage) {
-	dataStr := hex.EncodeToString(msg.Data)
-	m.publish(fmt.Sprintf("/register/%02x", msg.Register), dataStr)
+	// The VIN and Wifi name are not published as raw registers.
+	if !msg.Sensitive() {
+		m.publish(fmt.Sprintf("/register/%02x", msg.Register), hex.EncodeToString(msg.Data))
+	}
 	switch reg := msg.Reg.(type) {
 	case *protocol.RegisterVIN:
+		// The VIN ends up in topics and JSON, so only accept a well formed one.
+		if !validVIN.MatchString(reg.VIN) {
+			log.Warnf("Ignoring malformed VIN from the car")
+			return
+		}
 		m.setVIN(reg.VIN)
 		m.publish("/vin", reg.VIN)
 		m.publishHomeAssistantDiscovery(reg.VIN, m.prefix, "Phev")
@@ -700,9 +747,13 @@ func (m *mqttClient) publishRegister(msg *protocol.PhevMessage) {
 		m.publish("/door/locked", boolOpen[!reg.Locked])
 		m.publish("/door/rear_left", boolOpen[reg.RearLeft])
 		m.publish("/door/rear_right", boolOpen[reg.RearRight])
-		m.publish("/door/front_right", boolOpen[reg.Driver])
+		left, right := reg.FrontPassenger, reg.Driver
+		if m.leftHandDrive {
+			left, right = right, left
+		}
+		m.publish("/door/front_left", boolOpen[left])
+		m.publish("/door/front_right", boolOpen[right])
 		m.publish("/door/driver", boolOpen[reg.Driver])
-		m.publish("/door/front_left", boolOpen[reg.FrontPassenger])
 		m.publish("/door/front_passenger", boolOpen[reg.FrontPassenger])
 		m.publish("/door/bonnet", boolOpen[reg.Bonnet])
 		m.publish("/door/boot", boolOpen[reg.Boot])
@@ -940,6 +991,8 @@ func discoveryConfigs(discoveryPrefix, vin, topic, name string) map[string]strin
 		"icon": "mdi:timer-off",
 		"state_topic": "~/charge/charging",
 		"command_topic": "~/set/cancelchargetimer",
+		"payload_on": "on",
+		"payload_off": "off",
 		"avty_t": "~/available",
 		"unique_id": "__VIN___cancel_charge_timer",
 		"dev": {
@@ -1131,6 +1184,8 @@ func init() {
 	mqttCmd.Flags().String("mqtt_password", "", "Password to login to MQTT server")
 	mqttCmd.Flags().String("mqtt_topic_prefix", "phev", "Prefix for MQTT topics")
 	mqttCmd.Flags().Bool("mqtt_disable_register_set_command", false, "Disable vechicle register setting via MQTT")
+	mqttCmd.Flags().Bool("mqtt_enable_raw_register_set", false, "Allow writing any car register via set/register/<register>")
+	mqttCmd.Flags().Bool("left_hand_drive", false, "Car has its steering wheel on the left (for the front_left/front_right door topics)")
 	mqttCmd.Flags().Bool("ha_discovery", true, "Enable Home Assistant MQTT discovery")
 	mqttCmd.Flags().String("ha_discovery_prefix", "homeassistant", "Prefix for Home Assistant MQTT discovery")
 	mqttCmd.Flags().Duration("update_interval", 5*time.Minute, "How often to request force updates")
@@ -1143,6 +1198,8 @@ func init() {
 	viper.BindPFlag("mqtt_password", mqttCmd.Flags().Lookup("mqtt_password"))
 	viper.BindPFlag("mqtt_topic_prefix", mqttCmd.Flags().Lookup("mqtt_topic_prefix"))
 	viper.BindPFlag("mqtt_disable_register_set_command", mqttCmd.Flags().Lookup("mqtt_disable_register_set_command"))
+	viper.BindPFlag("mqtt_enable_raw_register_set", mqttCmd.Flags().Lookup("mqtt_enable_raw_register_set"))
+	viper.BindPFlag("left_hand_drive", mqttCmd.Flags().Lookup("left_hand_drive"))
 	viper.BindPFlag("ha_discovery", mqttCmd.Flags().Lookup("ha_discovery"))
 	viper.BindPFlag("ha_discovery_prefix", mqttCmd.Flags().Lookup("ha_discovery_prefix"))
 	viper.BindPFlag("update_interval", mqttCmd.Flags().Lookup("update_interval"))

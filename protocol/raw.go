@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	log "github.com/sirupsen/logrus"
 	"math/rand"
+	"sync"
 )
 
 type SecurityState int
@@ -15,8 +16,9 @@ const (
 )
 
 // SecurityKey implements the algorithm for the session encoding/decoding
-// keys.
+// keys. It is safe for use by the connection's reader and writer at once.
 type SecurityKey struct {
+	mu          sync.Mutex
 	State       SecurityState
 	proposedKey []byte
 	securityKey byte
@@ -25,6 +27,8 @@ type SecurityKey struct {
 }
 
 func (s *SecurityKey) GenerateProposal() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.proposedKey = make([]byte, 8)
 	for i := 0; i < 8; i++ {
 		s.proposedKey[i] = byte(rand.Intn(256))
@@ -34,7 +38,12 @@ func (s *SecurityKey) GenerateProposal() []byte {
 }
 
 func (s *SecurityKey) AcceptProposal() {
-	s.Update(append([]byte{0x0, 0x0, 0x0, 0x0}, s.proposedKey...))
+	s.mu.Lock()
+	packet := append([]byte{0x0, 0x0, 0x0, 0x0}, s.proposedKey...)
+	s.mu.Unlock()
+	s.Update(packet)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.State = SecurityKeyAccepted
 }
 
@@ -44,6 +53,8 @@ func (s *SecurityKey) AcceptProposal() {
 // then from this security key a key map is generated, essentially
 // an array of session keys which are rotated through.
 func (s *SecurityKey) Update(packet []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(packet) < 12 {
 		s.keyMap = []byte{} // Clear security keys.
 		s.securityKey = 0x0
@@ -91,6 +102,8 @@ func (s *SecurityKey) Update(packet []byte) {
 // The returned value is XORed with the raw packet from the car before
 // decoding it.
 func (s *SecurityKey) RKey(increment bool) byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.keyMap) == 0 {
 		log.Tracef("r_key=empty")
 		return 0
@@ -110,6 +123,8 @@ func (s *SecurityKey) RKey(increment bool) byte {
 // The returned value is XORed with the raw packet before sending
 // it to the car.
 func (s *SecurityKey) SKey(increment bool) byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.keyMap) == 0 {
 		log.Tracef("s_key=empty")
 		return 0
@@ -131,14 +146,11 @@ func XorMessageWith(message []byte, xor byte) []byte {
 }
 
 func Checksum(message []byte) byte {
-	length := message[1] + 2
+	length := int(message[1]) + 2
 
 	b := byte(0)
-	for i := byte(0); ; i++ {
-		if i >= length-1 {
-			break
-		}
-		b = (byte)(message[i] + b)
+	for i := 0; i < length-1 && i < len(message); i++ {
+		b += message[i]
 	}
 	return b
 }
@@ -170,8 +182,8 @@ func ValidateAndDecodeMessage(message []byte) ([]byte, byte, []byte) {
 			return nil, 0, nil
 		}
 	}
-	length := msg[1] + 2
-	if len(message) > int(length) {
+	length := int(msg[1]) + 2
+	if len(message) > length {
 		return msg[:length], xor, message[length:]
 	}
 	return msg[:length], xor, nil
