@@ -1,7 +1,7 @@
 # PHEV Home Assistant add-on
 
 Runs the `phev2mqtt client mqtt` gateway as a local Home Assistant add-on. It builds
-phev2mqtt from this fork (`ntigch/phev2mqtt`, `master` branch by default). The car
+phev2mqtt from this fork (`ntigch/phev2mqtt`, at a fixed commit). The car
 appears in Home Assistant via MQTT discovery.
 
 ## Before you start
@@ -26,8 +26,10 @@ Then refresh the add-on store, install **PHEV** from the local add-ons, and set 
 options below before starting it. More about local add-ons:
 https://developers.home-assistant.io/docs/add-ons/tutorial/
 
-To build a fixed version instead of the latest `master`, set the `PHEV2MQTT_REF` build
-arg in the `Dockerfile` to a tag or commit.
+The `Dockerfile` builds the commit in its `PHEV2MQTT_REF` build arg, which changes with
+each add-on version. To build something else, set it to a tag or commit.
+
+The add-on runs on `aarch64` and `amd64`; Home Assistant no longer supports 32-bit systems.
 
 ## Options
 
@@ -35,6 +37,8 @@ arg in the `Dockerfile` to a tag or commit.
 |---|---|
 | `mqtt_server` | Broker as `host:port`, without `tcp://`. On a docker install with the Mosquitto add-on this is often `172.30.32.1:1883` (it can differ per install). |
 | `mqtt_user` / `mqtt_password` | MQTT login |
+| `left_hand_drive` | Turn on if the car has its steering wheel on the left: swaps the `front_left` and `front_right` door topics |
+| `enable_raw_register_set` | Allow `phev/set/register/...`, which can write any register of the car. Off by default |
 | `debug` | If on, the container just starts and sleeps, so you can open a shell in it and run `/opt/phev2mqtt` by hand, e.g. `/opt/phev2mqtt client watch` |
 
 ## Notes
@@ -43,13 +47,5 @@ arg in the `Dockerfile` to a tag or commit.
    Assistant restarts. They show as unavailable while the car isn't connected.
  * The image contains a static build without the pcap decoder, so `decode pcap` is
    not available inside the add-on.
- * On 32-bit Raspberry Pi, recent Alpine images can fail to build with old
-   `libseccomp` versions (including the ones in the Raspbian repos). If so, install a
-   newer version manually:
-
-   ```bash
-   wget http://ftp.us.debian.org/debian/pool/main/libs/libseccomp/libseccomp2_2.4.4-1~bpo10+1_armhf.deb
-   dpkg -i libseccomp2_2.4.4-1~bpo10+1_armhf.deb
-   ```
 
 See [CHANGELOG.md](CHANGELOG.md) for changes between versions.
