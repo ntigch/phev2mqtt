@@ -5,7 +5,7 @@ RUN apk add --no-cache git
 
 # The commit of this fork to build. It changes with every add-on version, which
 # also keeps Docker from reusing an old checkout.
-ARG PHEV2MQTT_REF=a81478dbaf29bb05d39ac837cbada1a322e83913
+ARG PHEV2MQTT_REF=8c606231a8208e01bbed49c8f6b94eb60fac6b58
 WORKDIR /tmp
 RUN git clone https://github.com/ntigch/phev2mqtt.git && \
     git -C phev2mqtt checkout ${PHEV2MQTT_REF}

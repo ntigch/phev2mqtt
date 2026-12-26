@@ -16,6 +16,7 @@ Fixed:
 * Builds again on Home Assistant Supervisor 2026.04 and newer
 * Runs as an unprivileged user; the VIN and Wifi name are kept out of the logs
 * New option `left_hand_drive` (on by default) for the `front_left` / `front_right` door topics
+* The log shows at start which phev2mqtt version is running
 * Go 1.27.5 and updated dependencies
 
 # Version 1.12
