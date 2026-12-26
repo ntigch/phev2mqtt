@@ -1,3 +1,6 @@
+# Version 1.12
+* Battery level is now published from 2% (was 6%): only readings of 0, 1 and 255 are ignored, so a nearly empty battery shows its real level
+
 # Version 1.11
 * Removed the "Restart Wifi connetion" button from Home Assistant: it only dropped the car session (which reconnects by itself) and never restarted Wifi. It is removed from Home Assistant automatically on startup.
 
