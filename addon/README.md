@@ -37,7 +37,7 @@ The add-on runs on `aarch64` and `amd64`; Home Assistant no longer supports 32-b
 |---|---|
 | `mqtt_server` | Broker as `host:port`, without `tcp://`. On a docker install with the Mosquitto add-on this is often `172.30.32.1:1883` (it can differ per install). |
 | `mqtt_user` / `mqtt_password` | MQTT login |
-| `left_hand_drive` | Turn on if the car has its steering wheel on the left: swaps the `front_left` and `front_right` door topics |
+| `left_hand_drive` | On by default. Turn off if the car has its steering wheel on the right; it sets which side the `front_left` and `front_right` door topics report |
 | `enable_raw_register_set` | Allow `phev/set/register/...`, which can write any register of the car. Off by default |
 | `debug` | If on, the container just starts and sleeps, so you can open a shell in it and run `/opt/phev2mqtt` by hand, e.g. `/opt/phev2mqtt client watch` |
 

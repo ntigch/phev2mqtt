@@ -4,6 +4,7 @@ Check before updating:
 * Retained `set/...` commands are ignored (except `set/climate/duration`)
 * The raw VIN and Wifi name registers (`register/15`, `register/28`) are no longer published, and old retained values are removed
 * Only `aarch64` and `amd64` are supported
+* Left-hand drive is now assumed: `door/front_left` and `door/front_right` are swapped compared to 1.12. Turn off `left_hand_drive` if your steering wheel is on the right
 
 Fixed:
 * Crashes on malformed messages from the car and on an empty `set/register/` topic
@@ -14,7 +15,7 @@ Fixed:
 * The "Disable Charge Timer" switch now shows its state
 * Builds again on Home Assistant Supervisor 2026.04 and newer
 * Runs as an unprivileged user; the VIN and Wifi name are kept out of the logs
-* New option `left_hand_drive` for the `front_left` / `front_right` door topics
+* New option `left_hand_drive` (on by default) for the `front_left` / `front_right` door topics
 * Go 1.27.5 and updated dependencies
 
 # Version 1.12

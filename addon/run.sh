@@ -5,10 +5,11 @@ export MQTT_USERNAME="$(bashio::config 'mqtt_user')"
 export MQTT_PASSWORD="$(bashio::config 'mqtt_password')"
 mqtt_server="$(bashio::config 'mqtt_server')"
 
-# Both are off unless explicitly switched on.
-if bashio::config.true 'left_hand_drive'; then
-	export LEFT_HAND_DRIVE=true
+# Left-hand drive unless explicitly switched off.
+if bashio::config.false 'left_hand_drive'; then
+	export LEFT_HAND_DRIVE=false
 fi
+# Off unless explicitly switched on.
 if bashio::config.true 'enable_raw_register_set'; then
 	export MQTT_ENABLE_RAW_REGISTER_SET=true
 fi

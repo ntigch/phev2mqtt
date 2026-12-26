@@ -12,7 +12,7 @@
     "mqtt_user": null,
     "mqtt_password": null,
     "debug": false,
-    "left_hand_drive": false,
+    "left_hand_drive": true,
     "enable_raw_register_set": false
   },
   "schema": {
