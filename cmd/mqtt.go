@@ -269,6 +269,7 @@ func (m *mqttClient) resetDiscovery() {
 }
 
 func (m *mqttClient) Run(cmd *cobra.Command, args []string) error {
+	log.Infof("phev2mqtt %s", version())
 	m.setEnabled(true) // Default.
 
 	mqttServer := viper.GetString("mqtt_server")

@@ -155,12 +155,16 @@ version isn't used by mistake.
 
 ```bash
 cd ~
-git clone https://github.com/ntigch/phev2mqtt.git
+git clone --branch v1.13.0 https://github.com/ntigch/phev2mqtt.git
 cd phev2mqtt
 go build
 sudo install -m 755 phev2mqtt /usr/local/bin/phev2mqtt
 cd
 ```
+
+This builds release `v1.13.0`; see
+[Releases](https://github.com/ntigch/phev2mqtt/releases) for the newest one. Git says you are
+in a "detached HEAD" state, which is expected.
 
 The build takes a minute or two on a Pi and prints nothing when it works. Check:
 
@@ -351,13 +355,26 @@ for details.
 
 ### Updating phev2mqtt
 
+Read the notes of the new [release](https://github.com/ntigch/phev2mqtt/releases) first:
+they say what you may have to change. Then replace `v1.13.0` with that release:
+
 ```bash
 cd ~/phev2mqtt
-git pull
+git fetch --tags
+git checkout v1.13.0
 go build
 sudo install -m 755 phev2mqtt /usr/local/bin/phev2mqtt
 sudo systemctl restart phev2mqtt.service
+phev2mqtt --version
 ```
+
+To go back, run the same commands with the previous release.
+
+### Releases and support
+
+Only the newest release is maintained, including security fixes. This is a spare-time project
+without any warranty (see the licence below). When you open an issue, mention the output of
+`phev2mqtt --version`, and check logs for personal details before pasting them.
 
 ## Licence, etc
 
@@ -390,7 +407,9 @@ have a Pi. These are the general steps for any Linux machine with a Wifi interfa
 
 #### Download, extract, and compile phev2mqtt
 
- * Download and extract the phev2mqtt archive, or `git clone https://github.com/ntigch/phev2mqtt.git`
+ * `git clone --branch v1.13.0 https://github.com/ntigch/phev2mqtt.git` (or the newest
+   [release](https://github.com/ntigch/phev2mqtt/releases)). A downloaded archive also builds,
+   but then `--version` shows `unknown`
  * Go into its top level directory and run `go build`
  * Verify it runs with `./phev2mqtt -h`
 
