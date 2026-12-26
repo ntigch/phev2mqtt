@@ -71,7 +71,8 @@
                 style:
                   top: 60%
                   left: 50%
-            image: https://ha.cactii.net/local/car-top-1.png
+            # Put your own top view of the car in /config/www/car-top.png
+            image: /local/car-top.png
           - type: gauge
             tap_action:
               action: toggle

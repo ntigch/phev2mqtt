@@ -44,36 +44,24 @@ func runWatch(cmd *cobra.Command, args []string) error {
 
 	var registers = map[byte]string{}
 
-	for {
-		select {
-		case m, ok := <-cl.Recv:
-			if !ok {
-				log.Infof("Connection closed.")
-				return nil
-			}
-			switch m.Type {
-			case protocol.CmdInResp:
-				dataStr := hex.EncodeToString(m.Data)
-				if data := registers[m.Register]; data != dataStr {
-					log.Infof("%%PHEV_REG_UPDATE%% %02x: %s -> %s", m.Register, data, dataStr)
-					registers[m.Register] = dataStr
-					if _, ok := m.Reg.(*protocol.RegisterGeneric); !ok {
-						log.Infof("%%PHEV_REG_UPDATE%% %02x: [%s]", m.Register, m.Reg.String())
-					}
-				}
-				if err := cl.SendMessage(&protocol.PhevMessage{
-					Type:     protocol.CmdOutSend,
-					Register: m.Register,
-					Ack:      protocol.Ack,
-					Xor:      m.Xor,
-					Data:     []byte{0x0},
-				}); err != nil {
-					log.Infof("Connection closed.")
-					return nil
-				}
-			}
+	ackRegisters(cl, func(m *protocol.PhevMessage) {
+		dataStr := hex.EncodeToString(m.Data)
+		data := registers[m.Register]
+		if data == dataStr {
+			return
 		}
-	}
+		registers[m.Register] = dataStr
+		if m.Sensitive() {
+			log.Infof("%%PHEV_REG_UPDATE%% %02x: (redacted)", m.Register)
+			return
+		}
+		log.Infof("%%PHEV_REG_UPDATE%% %02x: %s -> %s", m.Register, data, dataStr)
+		if _, ok := m.Reg.(*protocol.RegisterGeneric); !ok && m.Reg != nil {
+			log.Infof("%%PHEV_REG_UPDATE%% %02x: [%s]", m.Register, m.Reg.String())
+		}
+	})
+	log.Infof("Connection closed.")
+	return nil
 }
 
 func init() {

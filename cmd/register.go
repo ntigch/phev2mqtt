@@ -69,53 +69,29 @@ func runRegister(cmd *cobra.Command, args []string) error {
 	vinCh := make(chan string, 1)
 
 	go func() {
-		for {
-			select {
-			case msg, ok := <-cl.Recv:
-				if !ok {
-					log.Errorf("Connection closed.")
-					close(vinCh)
-					return
-				}
-				switch msg.Type {
-				case protocol.CmdInResp:
-					if msg.Ack != protocol.Request {
-						break
-					}
-					if reg, ok := msg.Reg.(*protocol.RegisterVIN); ok {
-						// Only the first VIN is needed; never block acking on it.
-						select {
-						case vinCh <- reg.VIN:
-						default:
-						}
-					}
-					if err := cl.SendMessage(&protocol.PhevMessage{
-						Type:     protocol.CmdOutSend,
-						Register: msg.Register,
-						Ack:      protocol.Ack,
-						Xor:      msg.Xor,
-						Data:     []byte{0x0},
-					}); err != nil {
-						log.Errorf("Connection closed.")
-						close(vinCh)
-						return
-					}
+		defer close(vinCh)
+		ackRegisters(cl, func(msg *protocol.PhevMessage) {
+			if reg, ok := msg.Reg.(*protocol.RegisterVIN); ok {
+				// Only the first VIN is needed; never block acking on it.
+				select {
+				case vinCh <- reg.VIN:
+				default:
 				}
 			}
-		}
+		})
+		log.Debugf("Connection closed.")
 	}()
 
-	vin, ok := <-vinCh
-	if !ok {
+	if _, ok := <-vinCh; !ok {
 		return fmt.Errorf("connection closed before receiving VIN")
 	}
 
 	reg := byte(0x10)
 	if cmd.Use == "unregister" {
-		log.Infof("Attempting to unregister from car (VIN: %s)...", vin)
+		log.Infof("Attempting to unregister from car...")
 		reg = 0x15
 	} else {
-		log.Infof("Attempting to register to car (VIN: %s)...", vin)
+		log.Infof("Attempting to register to car...")
 	}
 	if err := cl.SetRegister(reg, []byte{0x1}); err != nil {
 		return fmt.Errorf("failed to %s: %w", cmd.Use, err)

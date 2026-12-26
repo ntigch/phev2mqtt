@@ -38,7 +38,7 @@ Also includes some debugging utilities (see [Debugging utilities](#debugging-uti
 
 ## Requirements
 
- * Go 1.27.4 or newer
+ * Go 1.27.5 or newer
  * A Wifi interface that can connect to the car
 
 On a Raspberry Pi, skip this and follow the [Quick start](#quick-start-raspberry-pi-step-by-step) below.
@@ -133,21 +133,21 @@ sudo apt full-upgrade -y
 sudo apt install -y git
 ```
 
-phev2mqtt needs Go 1.27.4 or newer. The `golang-go` package from `apt` is too old, so
+phev2mqtt needs Go 1.27.5 or newer. The `golang-go` package from `apt` is too old, so
 install Go from [go.dev/dl](https://go.dev/dl/). Check your CPU type with `uname -m`
 (`aarch64` means the `linux-arm64` download, `armv7l` means `linux-armv6l`). On Raspberry Pi OS you need the linux-arm64 version and can copy the command below:
 
 ```bash
 # Replace the file name with the current version for your CPU from https://go.dev/dl/
-wget https://go.dev/dl/go1.27.4.linux-arm64.tar.gz
+wget https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
 sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.27.4.linux-arm64.tar.gz
+sudo tar -C /usr/local -xzf go1.27.5.linux-arm64.tar.gz
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile
 source ~/.profile
 go version
 ```
 
-You should see something like `go version go1.27.4 linux/arm64`. If you previously
+You should see something like `go version go1.27.5 linux/arm64`. If you previously
 installed `golang-go` with `apt`, remove it (`sudo apt remove golang-go`) so the old
 version isn't used by mistake.
 
@@ -265,7 +265,13 @@ Type=exec
 # Change the MQTT address (and add the username/password if your broker needs them).
 # The wifi_restart options make it reconnect to the car's Wifi if the car hasn't been seen
 # for 2 minutes. Replace <car_ssid> with the car's Wifi name.
-ExecStart=/usr/local/bin/phev2mqtt --config=/dev/null client mqtt --mqtt_server tcp://192.168.1.50:1883 --wifi_restart_time=2m --wifi_restart_retry_time=1m --wifi_restart_command="nmcli device disconnect wlan0; sleep 2; nmcli connection up '<car_ssid>'" -v=debug
+ExecStart=/usr/local/bin/phev2mqtt --config=/dev/null client mqtt --mqtt_server tcp://192.168.1.50:1883 --wifi_restart_time=2m --wifi_restart_retry_time=1m --wifi_restart_command="nmcli device disconnect wlan0; sleep 2; nmcli connection up '<car_ssid>'" -v=info
+
+# Limit what the service can change on the system.
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
 
 # Restart the program if it stops, after waiting 30 seconds
 Restart=always
@@ -374,7 +380,7 @@ have a Pi. These are the general steps for any Linux machine with a Wifi interfa
 
 #### Install Go
 
- * Download and install the latest [Go compiler](https://golang.org/dl/) (Go 1.27.4 or newer is required)
+ * Download and install the latest [Go compiler](https://golang.org/dl/) (Go 1.27.5 or newer is required)
    * Your distro packager may have a version thats too old
    * For raspbian choose the ARMv6 release
 
@@ -447,6 +453,8 @@ retries once it has been connected.
 | `--mqtt_username` / `--mqtt_password` | | MQTT login |
 | `--mqtt_topic_prefix` | `phev` | Prefix for all topics below |
 | `--mqtt_disable_register_set_command` | `false` | Don't subscribe to `phev/set/#`, so the car can't be controlled via MQTT |
+| `--mqtt_enable_raw_register_set` | `false` | Allow `phev/set/register/[register]`, which can write any register of the car (including unregistering) |
+| `--left_hand_drive` | `true` | Which side the steering wheel is on, for the `front_left` and `front_right` door topics. Use `--left_hand_drive=false` for right-hand drive |
 | `--ha_discovery` | `true` | Publish Home Assistant discovery configs |
 | `--ha_discovery_prefix` | `homeassistant` | Home Assistant discovery prefix |
 | `--update_interval` | `5m` | How often to ask the car for a full register update |
@@ -464,7 +472,7 @@ last known values after it restarts; `phev/available` shows whether they are cur
 
 | Topic/prefix | Description |
 |---|---|
-| phev/register/[register] | Raw values of each register, as hex strings |
+| phev/register/[register] | Raw values of each register, as hex strings (not the VIN and Wifi name registers, 15 and 28) |
 | phev/available | Wifi connection status to car. *online* or *offline* |
 | phev/battery/level | Current drive battery level as a percent |
 | phev/climate/state | Climate state: *off*, *cool*, *heat*, *windscreen*, *terminated* or *unknown* |
@@ -492,11 +500,12 @@ last known values after it restarts; `phev/available` shows whether they are cur
 
 The following topics are subscribed to and can be used to change state on the car.
 Commands are queued and sent to the car one at a time; they are dropped if the car
-isn't connected.
+isn't connected. Do not publish them retained: retained commands are ignored, except
+`phev/set/climate/duration`.
 
 | Topic/prefix | Description |
 |---|---|
-| phev/set/register/[register] | Set register 0x[register] to value 0x[payload] |
+| phev/set/register/[register] | Set register 0x[register] to value 0x[payload]. Off unless `--mqtt_enable_raw_register_set` is given |
 | phev/set/parkinglights | Set parking lights *on* or *off* |
 | phev/set/headlights | Set head lights *on* or *off* |
 | phev/set/cancelchargetimer | Cancel charge timer (any payload) |

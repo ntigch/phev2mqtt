@@ -72,6 +72,9 @@ type PhevMessage struct {
 }
 
 func (p *PhevMessage) ShortForm() string {
+	if p.Sensitive() {
+		return fmt.Sprintf("%s (reg 0x%02x data redacted)", messageStr[p.Type], p.Register)
+	}
 	switch p.Type {
 	case CmdInPingResp:
 		return fmt.Sprintf("PING RESP     (id %x)", p.Register)
@@ -120,11 +123,20 @@ func (p *PhevMessage) ShortForm() string {
 		return fmt.Sprintf("START SEND14  (orig %s)", hex.EncodeToString(p.Original))
 
 	case CmdInBadEncoding:
+		if len(p.Data) < 1 {
+			return "BAD ENCODING"
+		}
 		return fmt.Sprintf("BAD ENCODING  (exp: 0x%02x)", p.Data[0])
 
 	default:
 		return p.String()
 	}
+}
+
+// Sensitive reports whether the message holds data identifying the car or its
+// owner (VIN, Wifi name), which must not be logged.
+func (p *PhevMessage) Sensitive() bool {
+	return p.Type == CmdInResp && (p.Register == VINRegister || p.Register == WIFISSIDRegister)
 }
 
 func (p *PhevMessage) RawString() string {
@@ -157,12 +169,12 @@ func (p *PhevMessage) EncodeToBytes(key *SecurityKey) []byte {
 }
 
 func (p *PhevMessage) DecodeFromBytes(data []byte, key *SecurityKey) error {
-	if len(data) < 4 {
+	if len(data) < minFrameLength {
 		return fmt.Errorf("invalid packet length")
 	}
 	p.OriginalXored = data
 	data, xor, _ := ValidateAndDecodeMessage(data)
-	if len(data) < 4 || len(data) < int(data[1]+2) {
+	if len(data) < minFrameLength || len(data) < int(data[1])+2 || int(data[1])+2 > maxFrameLength {
 		return fmt.Errorf("invalid packet length")
 	}
 	p.Type = data[0]
@@ -214,6 +226,11 @@ func (p *PhevMessage) DecodeFromBytes(data []byte, key *SecurityKey) error {
 		default:
 			p.Reg = new(RegisterGeneric)
 		}
+		// A register of an unexpected length is not interpreted: it would
+		// otherwise show up as all zero values (e.g. "unlocked").
+		if !validRegisterLength(p.Register, len(p.Data)) {
+			p.Reg = new(RegisterGeneric)
+		}
 		p.Reg.Decode(p)
 	}
 
@@ -226,38 +243,122 @@ func (p *PhevMessage) String() string {
 		p.Type, messageStr[p.Type], p.Length, p.Register, hex.EncodeToString(p.Data))
 }
 
+// NewFromBytes decodes all complete messages in data. A trailing partial
+// message is dropped; use a Decoder for a stream such as a TCP connection.
 func NewFromBytes(data []byte, key *SecurityKey) []*PhevMessage {
-	msgs := []*PhevMessage{}
+	return (&Decoder{}).Decode(data, key)
+}
 
-	log.Tracef("%%PHEV_DECODE_FROM_BYTES%%: Raw: %s", hex.EncodeToString(data))
-	offset := 0
-	for {
-		dat, xor, rem := ValidateAndDecodeMessage(data[offset:])
-		if len(dat) == 0 {
-			offset += 1
-			if offset >= len(data)-6 {
-				break
+const (
+	// Type, length, ack, register and checksum.
+	minFrameLength = 5
+	// PhevMessage.Length is a byte.
+	maxFrameLength = 255
+)
+
+// A Decoder splits a byte stream into messages, keeping a partial message
+// until the rest of it arrives.
+type Decoder struct {
+	buf []byte
+}
+
+// Decode adds data to the stream and returns the messages now complete.
+// Bytes that are not part of a message are skipped.
+func (d *Decoder) Decode(data []byte, key *SecurityKey) []*PhevMessage {
+	log.Tracef("%%PHEV_DECODE_FROM_BYTES%%: %d bytes", len(data))
+	buf := append(d.buf, data...)
+	msgs := []*PhevMessage{}
+	// Start of the first possibly incomplete frame after the last message.
+	partial := -1
+	for offset := 0; offset < len(buf); {
+		rest := buf[offset:]
+		if len(rest) < minFrameLength {
+			if partial < 0 {
+				partial = offset
 			}
-			continue
-		}
-		log.Tracef("%%PHEV_DECODED_FROM_BYTES%%: Raw: %s", hex.EncodeToString(dat))
-		dat = XorMessageWith(dat, xor)
-		p := &PhevMessage{}
-		err := p.DecodeFromBytes(dat, key)
-		p.OriginalXored = data[offset : offset+len(dat)]
-		p.Xor = xor
-		if err != nil {
-			log.Errorf("decode error: %v\n", err)
 			break
 		}
-		msgs = append(msgs, p)
-		if len(rem) < 1 {
-			break
+		dat, xor, _ := ValidateAndDecodeMessage(rest)
+		if len(dat) >= minFrameLength && knownType(dat[0]) {
+			raw := rest[:len(dat):len(dat)]
+			p := &PhevMessage{}
+			if err := p.DecodeFromBytes(raw, key); err == nil {
+				p.OriginalXored = raw
+				p.Xor = xor
+				msgs = append(msgs, p)
+				offset += len(dat)
+				partial = -1
+				continue
+			}
 		}
-		data = rem
-		offset = 0
+		if partial < 0 && incompleteFrame(rest) {
+			partial = offset
+		}
+		offset++
+	}
+	d.buf = nil
+	if partial >= 0 && len(buf)-partial < maxFrameLength {
+		d.buf = append([]byte(nil), buf[partial:]...)
 	}
 	return msgs
+}
+
+// incompleteFrame reports whether data can be the start of a message that
+// has not been fully received yet.
+func incompleteFrame(data []byte) bool {
+	for _, xor := range []byte{data[2], data[2] ^ 1} {
+		length := int(data[1]^xor) + 2
+		if knownType(data[0]^xor) && length >= minFrameLength && length <= maxFrameLength && length > len(data) {
+			return true
+		}
+	}
+	return false
+}
+
+func knownType(t byte) bool {
+	switch t {
+	case CmdOutPingReq, CmdInPingResp, CmdOutSend, CmdInResp,
+		CmdInMy24StartReq, CmdOutMy24StartResp,
+		CmdInMy18StartReq, CmdOutMy18StartResp,
+		CmdInMy14StartReq, CmdOutMy14StartResp,
+		CmdInBadEncoding, CmdInUnkn3, CmdInStartResp, CmdOutStartSendMy18, CmdInUnkn4:
+		return true
+	}
+	return false
+}
+
+// validRegisterLength reports whether a register payload has a length its
+// decoder understands.
+func validRegisterLength(register byte, n int) bool {
+	switch register {
+	case VINRegister:
+		return n == 20
+	case SettingsRegister:
+		return n == 8
+	case TimeRegister:
+		return n == 7
+	case ECUVersionRegister:
+		return n == 13
+	case BatteryLevelRegister, BatteryWarningRegister:
+		return n == 4
+	case DoorStatusRegister:
+		return n == 10
+	case ChargePlugRegister:
+		return n == 2
+	case ChargeStatusRegister:
+		return n == 3
+	case PreACStateRegister:
+		return n >= 1
+	case ACOperStatusRegister:
+		return n >= 2
+	case ACModeRegister:
+		return n == 1
+	case WIFISSIDRegister:
+		return n == 32
+	case LightStatusRegister:
+		return n == 5
+	}
+	return true
 }
 
 func encodeTime(t time.Time) []byte {
@@ -394,6 +495,9 @@ func (r *RegisterSettings) Raw() string {
 }
 
 func (r *RegisterSettings) String() string {
+	if len(r.raw) != 8 {
+		return "Car Settings: " + r.Raw()
+	}
 	value := binary.LittleEndian.Uint64(r.raw)
 	return fmt.Sprintf("Car Settings: %016x", value)
 }
