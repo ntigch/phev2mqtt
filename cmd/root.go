@@ -37,7 +37,7 @@ var (
 var rootCmd = &cobra.Command{
 	Use:     "phev2mqtt",
 	Version: version(),
-	Short: "A utility for communicating with a Mitsubishi PHEV",
+	Short:   "A utility for communicating with a Mitsubishi PHEV",
 	Long: `See below for subcommands. For further information
 	on this tool, see https://github.com/ntigch/phev2mqtt (forked from https://github.com/buxtronix/phev2mqtt).`,
 	// Execute reports errors via cobra.CheckErr; don't print them twice.
