@@ -1185,7 +1185,7 @@ func init() {
 	mqttCmd.Flags().String("mqtt_topic_prefix", "phev", "Prefix for MQTT topics")
 	mqttCmd.Flags().Bool("mqtt_disable_register_set_command", false, "Disable vechicle register setting via MQTT")
 	mqttCmd.Flags().Bool("mqtt_enable_raw_register_set", false, "Allow writing any car register via set/register/<register>")
-	mqttCmd.Flags().Bool("left_hand_drive", false, "Car has its steering wheel on the left (for the front_left/front_right door topics)")
+	mqttCmd.Flags().Bool("left_hand_drive", true, "Car has its steering wheel on the left (for the front_left/front_right door topics); set false for right-hand drive")
 	mqttCmd.Flags().Bool("ha_discovery", true, "Enable Home Assistant MQTT discovery")
 	mqttCmd.Flags().String("ha_discovery_prefix", "homeassistant", "Prefix for Home Assistant MQTT discovery")
 	mqttCmd.Flags().Duration("update_interval", 5*time.Minute, "How often to request force updates")

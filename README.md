@@ -454,7 +454,7 @@ retries once it has been connected.
 | `--mqtt_topic_prefix` | `phev` | Prefix for all topics below |
 | `--mqtt_disable_register_set_command` | `false` | Don't subscribe to `phev/set/#`, so the car can't be controlled via MQTT |
 | `--mqtt_enable_raw_register_set` | `false` | Allow `phev/set/register/[register]`, which can write any register of the car (including unregistering) |
-| `--left_hand_drive` | `false` | The car has its steering wheel on the left: swaps the `front_left` and `front_right` door topics |
+| `--left_hand_drive` | `true` | Which side the steering wheel is on, for the `front_left` and `front_right` door topics. Use `--left_hand_drive=false` for right-hand drive |
 | `--ha_discovery` | `true` | Publish Home Assistant discovery configs |
 | `--ha_discovery_prefix` | `homeassistant` | Home Assistant discovery prefix |
 | `--update_interval` | `5m` | How often to ask the car for a full register update |

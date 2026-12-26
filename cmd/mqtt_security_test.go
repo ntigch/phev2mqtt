@@ -77,9 +77,13 @@ func TestMalformedVINRejected(t *testing.T) {
 }
 
 func TestDefaultsAreClosed(t *testing.T) {
-	for _, flag := range []string{"mqtt_enable_raw_register_set", "left_hand_drive"} {
-		if got := mqttCmd.Flags().Lookup(flag).DefValue; got != "false" {
-			t.Errorf("%s defaults to %s", flag, got)
-		}
+	if got := mqttCmd.Flags().Lookup("mqtt_enable_raw_register_set").DefValue; got != "false" {
+		t.Errorf("mqtt_enable_raw_register_set defaults to %s", got)
+	}
+}
+
+func TestLeftHandDriveIsDefault(t *testing.T) {
+	if got := mqttCmd.Flags().Lookup("left_hand_drive").DefValue; got != "true" {
+		t.Errorf("left_hand_drive defaults to %s", got)
 	}
 }
